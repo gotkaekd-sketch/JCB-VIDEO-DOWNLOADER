@@ -1,0 +1,51 @@
+name: Import ZIP and build APK
+on:
+  push:
+    paths:
+      - '**.zip'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select and unpack source ZIP
+        shell: bash
+        run: |
+          python - <<'PYCODE'
+          import pathlib, subprocess, zipfile, os
+          root = pathlib.Path.cwd()
+          files = [p for p in root.glob('*.zip') if p.is_file()]
+          if not files: raise SystemExit('Upload a source ZIP to repository root')
+          def latest(p):
+              return int(subprocess.check_output(['git','log','-1','--format=%ct','--',str(p.relative_to(root))]).strip() or 0)
+          archive = max(files, key=lambda p:(latest(p),p.name))
+          dest = root / '_source'
+          dest.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              for item in z.infolist():
+                  if not (dest / item.filename).resolve().is_relative_to(dest.resolve()): raise SystemExit('Unsafe ZIP path')
+              z.extractall(dest)
+          projects = [p.parent for p in dest.rglob('settings.gradle.kts') if (p.parent/'app').is_dir()]
+          if len(projects)!=1: raise SystemExit('Expected exactly one Android project')
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('PROJECT_DIR='+str(projects[0])+'\n')
+          print('Selected:',archive.name)
+          PYCODE
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        run: gradle -p "$PROJECT_DIR" :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JCB-VIDEO-DOWNLOADER-APK
+          path: _source/**/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
